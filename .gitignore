@@ -1,0 +1,6 @@
+data/*
+pgn/*
+venv/*
+board*.svg
+loss.png
+notes.md

@@ -1,0 +1,5 @@
+# requirements.txt
+# torch is installed separately (ROCm build) by `make install`; see Makefile.
+matplotlib
+chess
+PyQt6  # GUI toolkit so matplotlib can use the interactive QtAgg backend
