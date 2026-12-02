@@ -4,3 +4,4 @@ venv/*
 board*.svg
 loss.png
 notes.md
+__pycache__/*

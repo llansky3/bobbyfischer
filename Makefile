@@ -12,7 +12,7 @@ export HSA_OVERRIDE_GFX_VERSION = 11.0.0
 VENV = venv
 VENV_ACTIVATE = $(VENV)/bin/activate
 
-.PHONY: venv install check-gpu run activate deactivate clean
+.PHONY: venv install check-gpu check-code run activate deactivate clean
 
 ## Create virtual environment
 venv:
@@ -50,6 +50,12 @@ install: venv
 ## Verify that PyTorch sees the AMD GPU through ROCm/HIP
 check-gpu:
 	. $(VENV_ACTIVATE) && python -c "import torch; print('HIP:', torch.version.hip); print('GPU available:', torch.cuda.is_available()); print('Device:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'none')"
+
+
+## Check the code syntax
+check-code:
+	python -m py_compile tinytokenizer.py
+	python -m py_compile bobbyfischer-4.py
 
 ## Run the script with the GPU override applied
 run:
