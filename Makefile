@@ -12,7 +12,7 @@ export HSA_OVERRIDE_GFX_VERSION = 11.0.0
 VENV = venv
 VENV_ACTIVATE = $(VENV)/bin/activate
 
-.PHONY: venv install check-gpu check-code run activate deactivate clean
+.PHONY: venv install check-gpu check-code run activate deactivate clean-pkl clean
 
 ## Create virtual environment
 venv:
@@ -74,7 +74,9 @@ deactivate:
 	@echo "type deactivate >/dev/null 2>&1 && deactivate || echo 'No venv active' >&2"
 
 ## Clean build artifacts and virtual environment
-clean:  
-	rm -rf $(VENV)/
+clean-pkl:
 	rm -rf data/*.pkl
+
+clean: clean-pkl 
+	rm -rf $(VENV)/
 

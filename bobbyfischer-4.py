@@ -134,6 +134,17 @@ def move_bias(board):
             bias[ix] = material_score(board, mv)
     return bias
 
+def legal_mask(board):
+    """Boolean vector over the vocabulary: True for every move that is legal on this board.
+    This is how the rules of chess are given to the model (instead of making it
+    guess them from the games)."""
+    mask = torch.zeros(chess_tokenizer.n_encoding_tokens, dtype=torch.bool)
+    for mv in board.legal_moves:
+        ix = chess_tokenizer.move_to_int.get(board.san(mv), 0)
+        if ix != 0:
+            mask[ix] = True
+    return mask
+
 if file_data.is_file():
     # Just load the data if things have not changed 
     with file_data.open('rb') as f:
@@ -148,7 +159,8 @@ else:
         board = chess.Board()
         context = [chess_tokenizer.move_to_int['.']] * block_size
         for t in pgn_tokens[1:-1]:  # skip the leading and trailing '.' markers
-            mask = move_bias(board)
+            # mask = move_bias(board)
+            mask = legal_mask(board)
             if mask[t] <= ILLEGAL / 2:
                 # The game text doesn't match the rules (odd notation / annotation): drop the rest of the game
                 n_unparsable += 1

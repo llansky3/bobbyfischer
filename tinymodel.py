@@ -27,10 +27,13 @@ class TinyModel(ABC):
 
     def init_tensor(self, *shape):
         # Small random numbers keep the first training steps stable
-        return (torch.randn(shape, generator=self.g, device=self.device) * 0.1)
+        return torch.randn(shape, generator=self.g, device=self.device) * 0.1
 
     def zeros(self, *shape):
         return torch.zeros(shape, device=self.device)
+
+    def full(self, value, *shape):
+        return torch.full(shape, value, device=self.device)
 
     def randint(self, low, high, *shape):
         return torch.randint(low, high, shape, device=self.device)
@@ -146,7 +149,7 @@ class BobbyFisherModel(TinyModel):
         lossi = []
         stepi = []
 
-        print('{self.name}: training model [', end='')
+        print(f'{self.name}: training model [', end='')
         n_batch = 64
         for i in range(100000):
             # minibatch construct
