@@ -55,6 +55,7 @@ check-gpu:
 ## Check the code syntax
 check-code:
 	python -m py_compile tinytokenizer.py
+	python -m py_compile tinymodel.py
 	python -m py_compile bobbyfischer-4.py
 
 ## Run the script with the GPU override applied

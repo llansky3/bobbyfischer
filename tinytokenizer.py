@@ -3,10 +3,9 @@ from abc import ABC, abstractmethod
 
 class TinyTokenizer(ABC):
     """Base class for tiny tokenizers."""
-    @abstractmethod
-    def __init__(self):
+    def __init__(self, name):
         """Tokenizer sub-classes must implement this method."""
-        pass
+        self.name = name
 
     @abstractmethod
     def encode(self):
@@ -18,10 +17,16 @@ class TinyTokenizer(ABC):
         """Tokenizer sub-classes must implement this method."""
         pass
 
+    def __str__(self):
+        return f'{self.name}'
+
+    def print_msg(self, msg):
+        print(f'{self.name}: {msg}')
+
 class ChessTokenizer(TinyTokenizer):
     """Tokenizer for chess games using PGN data."""
     def __init__(self, pgn_data):
-        self.name = 'Chess tokenizer'
+        super().__init__('Chess tokenizer')
         self.move_to_int = {"<unk>": 0}
         self.int_to_move = {0: "<unk>"}
         next_id = 1
@@ -32,7 +37,7 @@ class ChessTokenizer(TinyTokenizer):
                     self.int_to_move[next_id] = move
                     next_id += 1
         self.n_encoding_tokens = len(self.move_to_int)
-        print(f'{self.name}: Vocabulary of size={self.n_encoding_tokens} created!')
+        self.print_msg(f'vocabulary of size={self.n_encoding_tokens} created!')
         # print(f"Move to Int Mapping: {move_to_int}")
         # print(f"Int to Move Mapping: {int_to_move}")
 
