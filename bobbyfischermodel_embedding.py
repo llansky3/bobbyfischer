@@ -24,26 +24,23 @@ class BobbyFisherModel_Embedding(TinyModel):
 
         # --- Neural net ---
         #
-        # Embedding-only model: no self-attention, no feed-forward network.
-        #   token embedding of each move in the context
-        #   -> concatenate the embeddings (position = slot in the vector)
-        #   -> single linear read-out -> logits for the next move
+        # Embedding-only model: the embedding part of tinymodel.py, nothing else
+        # (no self-attention, no feed-forward network, no trained output layer).
+        #   token embedding + position embedding
+        #   -> mean over the positions
+        #   -> logits = x @ C.T  (tied weights: the output space IS the embedding space)
         #
 
         self.block_size = 10             # context length: how many moves do we take to predict the next one?
         self.n_embedding = 32            # size of the vector representing each move
 
-        # Embedding look-up (C)
+        # Embedding look-ups
         self.C   = self.init_tensor(self.tokenizer.n_encoding_tokens, self.n_embedding)  # token embedding: which move is it?
-
-        # Linear read-out: concatenated embeddings -> score per possible move
-        self.Wout = self.init_tensor(self.block_size * self.n_embedding, tokenizer.n_encoding_tokens)
-        self.bout = self.zeros(tokenizer.n_encoding_tokens)
+        self.P   = self.init_tensor(self.block_size, self.n_embedding)         # position embedding: where in the context is it?
 
         self.parameters = [
             self.C,
-            self.Wout,
-            self.bout,
+            self.P,
         ]
 
         self.print_msg(f'number of parameters = {sum(p.nelement() for p in self.parameters)}')
@@ -53,13 +50,17 @@ class BobbyFisherModel_Embedding(TinyModel):
     def forward(self, idx, mask):
         """idx: (B, block_size) token ids, mask: (B, n_encoding_tokens) bool, True = legal move
         -> logits (B, n_encoding_tokens), with illegal moves ruled out"""
-        # 1. Embed tokens and concatenate them
-        x = self.C[idx].flatten(1)                              # (B, T*E)
+        # 1. Embed tokens and add their position (as in tinymodel.py)
+        x = self.C[idx] + self.P                                # (B, T, E)
 
-        # 2. Linear read-out: predict the next move
-        logits = x @ self.Wout + self.bout                      # (B, n_encoding_tokens)
+        # 2. Combine the positions: mean over the context (bag of moves)
+        # Now arrow !
+        x = x.mean(dim=1)                                       # (B, E)
 
-        # 3. Apply the rules: illegal moves get (practically) zero probability.
+        # 3. Read-out with tied weights: score of a move = how well x lines up with its embedding
+        logits = x @ self.C.T                                   # (B, n_encoding_tokens)
+
+        # 4. Apply the rules: illegal moves get (practically) zero probability.
         #    The network learns what is left: Fischer's preferences.
         return logits.masked_fill(~mask, self.ILLEGAL)
 
@@ -117,21 +118,28 @@ class BobbyFisherModel_Embedding(TinyModel):
         plt.savefig("loss.png", dpi=150)  # keep a copy even if no window can be shown
         plt.show()
 
-    def pca(self, M, k=2):
-        """Project the rows of M onto their first k principal components."""
+    def pca(self, M, k=2, extra=None):
+        """Project the rows of M onto their first k principal components.
+        The rows of `extra` (if given) are projected with the same mean and components,
+        and returned as a third value."""
         M = M.detach()
-        M = M - M.mean(dim=0)
-        U, S, Vh = torch.linalg.svd(M, full_matrices=False)
+        mean = M.mean(dim=0)
+        U, S, Vh = torch.linalg.svd(M - mean, full_matrices=False)
         explained = (S**2 / (S**2).sum())[:k]
-        return (M @ Vh[:k].T).cpu().numpy(), explained.cpu().numpy()
+        pts = ((M - mean) @ Vh[:k].T).cpu().numpy()
+        if extra is None:
+            return pts, explained.cpu().numpy()
+        return pts, explained.cpu().numpy(), ((extra.detach() - mean) @ Vh[:k].T).cpu().numpy()
 
     def plot_pca(self, context, mask, filename='embedding_pca.png', n_labels=15):
         """Visualize with PCA what the model sees when choosing the next move.
         context: list of block_size token ids (what the model was given)
         mask:    (n_encoding_tokens,) bool legal-move mask for the current board
-        Left:  input embedding C - one point per move, the context moves highlighted.
-        Right: output space Wout - one point per move, colored by the probability
-               the model gives it as the NEXT move (legal moves only).
+        Both panels use the same PCA of C (the output space is C too, tied weights),
+        with the position embeddings P0..P9 (P9 = most recent move) as black triangles.
+        Left:  one point per move, the context moves highlighted.
+        Right: the same points colored by the probability the model gives them as
+               the NEXT move (legal moves only).
         The figure is saved to `filename` and closed (no blocking window)."""
         t = self.tokenizer
         mask = mask.to(self.device)
@@ -143,29 +151,36 @@ class BobbyFisherModel_Embedding(TinyModel):
 
         fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 6))
 
-        # Left: input embedding
-        pts, ev = self.pca(self.C)
+        pts, ev, ppts = self.pca(self.C, extra=self.P)
+
+        def draw_positions(ax):
+            ax.scatter(ppts[:, 0], ppts[:, 1], c='black', marker='^', s=50)
+            for j, p in enumerate(ppts):
+                ax.annotate(f'P{j}', p, fontsize=8)
+
+        # Left: embedding space
         ax1.scatter(pts[:, 0], pts[:, 1], s=8, alpha=0.4)
         for i in context:
             if i == t.move_to_int['.']:
                 continue  # padding before the game started
             ax1.scatter(pts[i, 0], pts[i, 1], c='red', s=40)
             ax1.annotate(t.int_to_move[i], pts[i], color='red')
-        ax1.set_title(f'Input embedding C (PCA, {ev.sum():.0%} variance)')
-        ax1.set_xlabel(f'PC1 ({ev[0]:.0%} of variance)')
-        ax1.set_ylabel(f'PC2 ({ev[1]:.0%} of variance)')
+        draw_positions(ax1)
+        ax1.set_title(f'Embedding C and positions P (PCA, {ev.sum():.0%} variance)')
 
-        # Right: output space (one column of Wout per move)
-        pts, ev = self.pca(self.Wout.T)
+        # Right: the same space, colored by next-move probability
         legal = mask.cpu().numpy()
         ax2.scatter(pts[~legal, 0], pts[~legal, 1], s=8, c='lightgray')
         sc = ax2.scatter(pts[legal, 0], pts[legal, 1], s=30, c=probs[legal], cmap='viridis')
         for i in probs.argsort()[::-1][:n_labels]:
             ax2.annotate(t.int_to_move[i], pts[i], fontsize=8)
-        ax2.set_xlabel(f'PC1 ({ev[0]:.0%} of variance)')
-        ax2.set_ylabel(f'PC2 ({ev[1]:.0%} of variance)')
+        draw_positions(ax2)
         fig.colorbar(sc, ax=ax2, label='P(next move)')
-        ax2.set_title(f'Output space Wout (PCA, {ev.sum():.0%} variance), context: {" ".join(t.decode(context))}')
+        ax2.set_title(f'Output space (= C, tied), context: {" ".join(t.decode(context))}')
+
+        for ax in (ax1, ax2):
+            ax.set_xlabel(f'PC1 ({ev[0]:.0%} of variance)')
+            ax.set_ylabel(f'PC2 ({ev[1]:.0%} of variance)')
 
         plt.savefig(filename, dpi=150)
         plt.close(fig)
@@ -176,16 +191,21 @@ class BobbyFisherModel_Embedding(TinyModel):
         context: list of block_size token ids (what the model was given)
         mask:    (n_encoding_tokens,) bool legal-move mask for the current board
         Left:  heat map of pairwise cosine similarity. Rows/columns are the context
-               moves (blue) followed by the moves most similar to the context
-               (similarity to the mean context embedding). The `n_neighbours` most
+               moves (blue) followed by the moves most similar to the model's context
+               vector (mean of C[idx] + P over all positions, padding included, exactly
+               as in forward()). The `n_neighbours` most
                similar ones are red and boxed. With `legal_only` the neighbours are
                picked among the moves that are legal now (context moves always shown).
                The row labels of non-context moves carry their similarity to the context.
                With `center` the mean embedding is subtracted from every vector first,
                which removes the direction all moves share after training (otherwise it
                inflates every similarity).
+        Middle: the same kind of heat map, but the moves are ranked by the model's real
+               score (legal moves only, the numbers are P(next move)), so the red/boxed
+               ones are the top replies of the bar chart and you can see how they relate
+               to each other and to the context in C.
         Right: bar chart of the `top_k` most probable next moves.
-        The figure is saved to `filename` and closed (no blocking window)."""
+        All three are subplots of one figure, saved to `filename` and closed (no blocking window)."""
         t = self.tokenizer
         mask = mask.to(self.device)
         skip = {0, t.move_to_int['.']}   # <unk> and the padding marker are not real moves
@@ -194,43 +214,64 @@ class BobbyFisherModel_Embedding(TinyModel):
             logits = self.forward(torch.tensor([context], device=self.device), mask[None])
             probs = F.softmax(logits, dim=-1)[0].cpu()
 
-            # Cosine similarity of every move to the whole context (mean of its embeddings)
+            # Cosine similarity of every move to the vector the model actually builds from
+            # the context in forward(): mean of (C[idx] + P) over all positions, padding included
             ctx = [i for i in dict.fromkeys(context) if i not in skip]   # distinct, in order
-            E = self.C
+            x = (self.C[torch.tensor(context, device=self.device)] + self.P).mean(dim=0)
+            shift = 0
             if center:
-                real = [i for i in range(E.shape[0]) if i not in skip]
-                E = E - E[real].mean(dim=0)   # remove the direction shared by all moves
+                real = [i for i in range(self.C.shape[0]) if i not in skip]
+                shift = self.C[real].mean(dim=0)   # remove the direction shared by all moves
+            E = self.C - shift
             Cn = F.normalize(E, dim=1)
-            query = F.normalize(E[ctx].mean(dim=0), dim=0)
+            query = F.normalize(x - shift, dim=0)
             sim_to_ctx = Cn @ query
             order = [i for i in sim_to_ctx.argsort(descending=True).tolist()
                      if i not in skip and i not in ctx and (mask[i] or not legal_only)]
             rows = ctx + order[:n_moves - len(ctx)]
-            S = (Cn[rows] @ Cn[rows].T).cpu().numpy()
 
-        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15, 6), gridspec_kw={'width_ratios': [1.3, 1]})
+            # Middle panel: rank by the model's real score instead (what the bar chart uses),
+            # legal moves only, so the top of the list = the top of the bar chart
+            by_score = [i for i in probs.argsort(descending=True).tolist()
+                        if i not in skip and i not in ctx and mask[i]]
+            rows_score = ctx + by_score[:n_moves - len(ctx)]
 
-        # Left: heat map
         n_ctx = len(ctx)
-        im = ax1.imshow(S, cmap='RdBu_r', vmin=-1, vmax=1)
-        labels = [t.int_to_move[i] for i in rows]
-        # Rows of non-context moves also show their cosine similarity to the context
-        row_labels = [lab if k < n_ctx else f'{lab}  {sim_to_ctx[i]:.2f}'
-                      for k, (lab, i) in enumerate(zip(labels, rows))]
-        ax1.set_xticks(range(len(rows)), labels, rotation=90, fontsize=8)
-        ax1.set_yticks(range(len(rows)), row_labels, fontsize=8)
-        for k, (xl, yl) in enumerate(zip(ax1.get_xticklabels(), ax1.get_yticklabels())):
-            color = 'blue' if k < n_ctx else ('red' if k < n_ctx + n_neighbours else 'black')
-            xl.set_color(color)
-            yl.set_color(color)
-        # Box around the nearest neighbours (rows and columns)
-        lo, hi = n_ctx - 0.5, n_ctx + n_neighbours - 0.5
-        ax1.add_patch(plt.Rectangle((lo, -0.5), n_neighbours, len(rows), fill=False, ec='red', lw=1.5))
-        ax1.add_patch(plt.Rectangle((-0.5, lo), len(rows), n_neighbours, fill=False, ec='red', lw=1.5))
-        fig.colorbar(im, ax=ax1, label='cosine similarity', fraction=0.046)
+
+        def draw_heatmap(ax, rows, numbers, title):
+            """Pairwise cosine similarity of `rows`: context rows blue, the next
+            `n_neighbours` red and boxed. Non-context row labels carry numbers[i]."""
+            S = (Cn[rows] @ Cn[rows].T).cpu().numpy()
+            im = ax.imshow(S, cmap='RdBu_r', vmin=-1, vmax=1)
+            labels = [t.int_to_move[i] for i in rows]
+            row_labels = [lab if k < n_ctx else f'{lab}  {numbers[i]:.2f}'
+                          for k, (lab, i) in enumerate(zip(labels, rows))]
+            ax.set_xticks(range(len(rows)), labels, rotation=90, fontsize=8)
+            ax.set_yticks(range(len(rows)), row_labels, fontsize=8)
+            for k, (xl, yl) in enumerate(zip(ax.get_xticklabels(), ax.get_yticklabels())):
+                color = 'blue' if k < n_ctx else ('red' if k < n_ctx + n_neighbours else 'black')
+                xl.set_color(color)
+                yl.set_color(color)
+            # Box around the neighbours (rows and columns)
+            lo = n_ctx - 0.5
+            ax.add_patch(plt.Rectangle((lo, -0.5), n_neighbours, len(rows), fill=False, ec='red', lw=1.5))
+            ax.add_patch(plt.Rectangle((-0.5, lo), len(rows), n_neighbours, fill=False, ec='red', lw=1.5))
+            fig.colorbar(im, ax=ax, label='cosine similarity between the moves', fraction=0.046)
+            ax.set_title(title)
+
+        # One figure, three subplots
+        fig, (ax1, ax3, ax2) = plt.subplots(1, 3, figsize=(22, 6), gridspec_kw={'width_ratios': [1.3, 1.3, 1]})
+
+        # Left: neighbours by cosine similarity to the context vector
         scope = ('legal moves' if legal_only else 'all moves') + (', centered' if center else '')
-        ax1.set_title(f'Cosine similarity in C (number = similarity to context)\n'
-                      f'blue = context, red/boxed = {n_neighbours} nearest ({scope})')
+        draw_heatmap(ax1, rows, sim_to_ctx,
+                     f'Ranked by cosine similarity to the context vector (number)\n'
+                     f'blue = context, red/boxed = {n_neighbours} nearest ({scope})')
+
+        # Middle: moves ranked by the model's real score
+        draw_heatmap(ax3, rows_score, probs,
+                     f'Ranked by the model\'s score (number = P(next move)), legal moves\n'
+                     f'blue = context, red/boxed = top {n_neighbours} replies')
 
         # Right: top-k replies
         top = probs.argsort(descending=True)[:top_k].tolist()
